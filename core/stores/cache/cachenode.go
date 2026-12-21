@@ -328,28 +328,29 @@ func (c cacheNode) TakesCtx(ctx context.Context, query func(keys ...string) (map
 
 	values, err := query(qKeys...)
 	if err != nil {
+		// the caller must see the failure: the keys queried here have no value
 		c.stat.IncrementDbFails()
 		logger.Error(err)
-	} else {
-		c.rds.PipelinedCtx(ctx, func(pipe redis.Pipeliner) error {
-			for k, v := range values {
-				if v == nil {
-					seconds := int(math.Ceil(c.aroundDuration(c.notFoundExpiry).Seconds()))
-					pipe.SetEx(ctx, k, notFoundPlaceholder, time.Duration(seconds)*time.Second)
+		return err
+	}
+	c.rds.PipelinedCtx(ctx, func(pipe redis.Pipeliner) error {
+		for k, v := range values {
+			if v == nil {
+				seconds := int(math.Ceil(c.aroundDuration(c.notFoundExpiry).Seconds()))
+				pipe.SetEx(ctx, k, notFoundPlaceholder, time.Duration(seconds)*time.Second)
+			} else {
+				data, err2 := jsonx.MarshalToString(v)
+				if err2 != nil {
+					logger.Error(err2)
 				} else {
-					data, err2 := jsonx.MarshalToString(v)
-					if err2 != nil {
-						logger.Error(err2)
-					} else {
-						seconds := int(math.Ceil(c.aroundDuration(c.expiry).Seconds()))
-						pipe.SetEx(ctx, k, data, time.Duration(seconds)*time.Second)
-					}
+					seconds := int(math.Ceil(c.aroundDuration(c.expiry).Seconds()))
+					pipe.SetEx(ctx, k, data, time.Duration(seconds)*time.Second)
 				}
 			}
+		}
 
-			return nil
-		})
-	}
+		return nil
+	})
 
 	return nil
 }

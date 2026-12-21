@@ -158,6 +158,8 @@ type (
 		ZscoreCtx(ctx context.Context, key, value string) (int64, error)
 		Zrevrank(key, field string) (int64, error)
 		ZrevrankCtx(ctx context.Context, key, field string) (int64, error)
+		// GetPipeline returns a pipeline on the node that owns key; use it only with keys routed
+		// to the same node.
 		GetPipeline(key string) (Pipeline, error)
 	}
 
@@ -626,16 +628,23 @@ func (cs clusterStore) MgetCtx(ctx context.Context, keys ...string) ([]string, e
 
 						return nil
 					})
-				if err != nil {
+				// The pipeline reports redis.Nil when any key is missing; a missing key is not an
+				// error for MGET, so the per-command results below decide.
+				if err != nil && !errors.Is(err, redis.Nil) {
 					be.Add(err)
-				} else {
-					//
-					for i, cmd := range cmds {
-						val[i], err = cmd.Result()
-						if err != nil {
-							be.Add(err)
+					continue
+				}
+				for i, cmd := range cmds {
+					v, err := cmd.Result()
+					if err != nil {
+						if errors.Is(err, redis.Nil) {
+							// missing key: "" like MGET on a single node
+							continue
 						}
+						be.Add(err)
+						continue
 					}
+					val[idxList[c][i]] = v
 				}
 			}
 		}
@@ -1135,6 +1144,9 @@ func (cs clusterStore) getRedis(key string) (*redis.Redis, error) {
 	return val.(*redis.Redis), nil
 }
 
+// GetPipeline returns a pipeline on the node that owns key. Every command sent through it goes
+// to that node, so only keys that the store routes to the same node may be used in it: another
+// key is written to the wrong node and later reads through the store will not find it.
 func (cs clusterStore) GetPipeline(key string) (Pipeline, error) {
 	val, ok := cs.dispatcher.Get(key)
 	if !ok {
